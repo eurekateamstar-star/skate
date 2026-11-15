@@ -149,6 +149,7 @@ service cloud.firestore {
         || !('shiftId' in d) || d.shiftId == null || d.shiftId == ''
         || !exists(shiftPath(d.shiftId))
         || needLoc(d) == ''
+        || needLoc(d) == '*'          // 下班地點設成「不限地點」
         || inRange(d, needLoc(d));
     }
 
