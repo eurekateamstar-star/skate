@@ -254,8 +254,9 @@ const START = (() => {
   const p = new URLSearchParams(location.search);
   let view = p.get("view"), mode = p.get("mode");
   const st = p.get("liff.state");
-  if (!view && st) { const q = new URLSearchParams(st.includes("?") ? st.split("?")[1] : st); view = q.get("view"); mode = q.get("mode"); }
-  return { view, mode };
+  let month = p.get("month");
+  if (!view && st) { const q = new URLSearchParams(st.includes("?") ? st.split("?")[1] : st); view = q.get("view"); mode = q.get("mode"); month = q.get("month"); }
+  return { view, mode, month: /^\d{4}-\d{2}$/.test(month || "") ? month : null };
 })();
 function firstView() {
   const v = START.view;
@@ -685,6 +686,7 @@ new MutationObserver(muts => {
 const thisMonth = ym(new Date());
 ["#recMonth", "#mySchMonth", "#schMonth", "#repMonth", "#payMonth", "#mpMonth"].forEach(s => $(s).value = thisMonth);
 $("#mpMonth").value = prevMonth(thisMonth);   // 我的薪資：預設上個月（本月要下個月 1 號才開放）
+if (START.month && START.month < thisMonth) $("#mpMonth").value = START.month;   // LINE 薪資核對卡片指定的月份
 $("#recMonth").onchange = () => loadRecords();
 $("#mySchMonth").onchange = () => loadMySchedule();
 $("#schMonth").onchange = () => loadScheduling();
