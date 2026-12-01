@@ -525,9 +525,11 @@ const writeCache = () => { try { localStorage.setItem(CACHE_KEY, JSON.stringify(
 /* ---- 開發者：切換成某位員工的畫面（唯讀測試）---- */
 const VIEWAS_KEY = "punch_viewas_v1";
 let realMe = null;
+// 可切換檢視：開發者，或被設定為「管理者＋可切換檢視」的管理者
+const canViewAs = m => !!(m?.dev || (m?.role === "admin" && m?.viewAs === true));
 function asView(m) {
   realMe = null;
-  if (!m?.dev) return m;
+  if (!canViewAs(m)) return m;
   let t = null; try { t = JSON.parse(sessionStorage.getItem(VIEWAS_KEY) || "null"); } catch {}
   if (!t?.id || t.id === m.id) return m;
   realMe = m;
@@ -535,9 +537,9 @@ function asView(m) {
 }
 async function pickViewAs() {
   const real = realMe || me;
-  if (!real?.dev) return;
+  if (!canViewAs(real)) return;
   await loadEmployees();
-  const list = allEmps.filter(e => e.active !== false);
+  const list = (real.dev ? allEmps : employees).filter(e => e.active !== false);
   const v = await appDialog({
     title: "👀 切換檢視身分", message: "選一位員工，個人專區會顯示他看到的畫面（唯讀，不會寫入資料）。",
     select: [{ value: real.id, label: `我自己（${real.name}）` }, ...list.filter(e => e.id !== real.id).map(e => ({ value: e.id, label: `${e.name}${e.role === "admin" ? "（管理者）" : ""}` }))],
@@ -557,7 +559,7 @@ function showShell() {
   $("#userName").textContent = `${me.name}${me.role === "admin" ? "（管理者）" : ""}`;
   if (me.linePicture) { $("#userPic").src = me.linePicture; $("#userPic").classList.remove("hidden"); }
   $$(".admin-only").forEach(el => el.classList.toggle("hidden", me.role !== "admin"));
-  $("#viewAsBtn").classList.toggle("hidden", !(realMe || me)?.dev);
+  $("#viewAsBtn").classList.toggle("hidden", !canViewAs(realMe || me));
   $("#viewAsBar").classList.toggle("hidden", !realMe);
   document.body.classList.toggle("viewing-as", !!realMe);
   if (realMe) $("#viewAsName").textContent = me.name + (me.role === "admin" ? "（管理者）" : "");
@@ -1564,7 +1566,7 @@ function renderEmpTable() {
       <td><input class="e-no" value="${esc(u.empNo)}" size="6"></td>
       <td><input class="e-name" value="${esc(u.name)}" size="8"></td>
       <td><input class="e-email" type="email" value="${esc(u.email)}" size="20"></td>
-      <td><select class="e-role"><option value="employee" ${u.role !== "admin" ? "selected" : ""}>員工</option><option value="admin" ${u.role === "admin" ? "selected" : ""}>管理者</option></select></td>
+      <td><select class="e-role"><option value="employee" ${u.role !== "admin" ? "selected" : ""}>員工</option><option value="admin" ${u.role === "admin" && !u.viewAs ? "selected" : ""}>管理者</option><option value="adminView" ${u.role === "admin" && u.viewAs ? "selected" : ""}>管理者＋可切換檢視</option></select></td>
       <td>${lineCell}</td>
       <td><select class="e-active"><option value="1" ${u.active !== false ? "selected" : ""}>在職</option><option value="0" ${u.active === false ? "selected" : ""}>停用</option></select></td>
       <td><button class="btn small primary e-save">儲存</button>
@@ -1575,7 +1577,7 @@ function renderEmpTable() {
 }
 $("#empForm").onsubmit = async e => {
   e.preventDefault();
-  const data = { empNo: $("#eNo").value.trim(), name: $("#eName").value.trim(), email: $("#eEmail").value.trim().toLowerCase(), role: $("#eRole").value,
+  const data = { empNo: $("#eNo").value.trim(), name: $("#eName").value.trim(), email: $("#eEmail").value.trim().toLowerCase(), role: $("#eRole").value === "adminView" ? "admin" : $("#eRole").value, viewAs: $("#eRole").value === "adminView",
     active: true, lineUid: null, lineName: "", linePicture: "", bindFails: 0, createdAt: serverTimestamp() };
   if (!data.name || !data.email) return;
   if (employees.some(x => (x.email || "").toLowerCase() === data.email)) return toast("此 Email 已有員工使用");
@@ -1588,7 +1590,7 @@ $("#empListT").onclick = async e => {
   try {
     if (e.target.classList.contains("e-save")) {
       const data = { empNo: $(".e-no", tr).value.trim(), name: $(".e-name", tr).value.trim(), email: $(".e-email", tr).value.trim().toLowerCase(),
-        role: $(".e-role", tr).value, active: $(".e-active", tr).value === "1" };
+        role: $(".e-role", tr).value === "adminView" ? "admin" : $(".e-role", tr).value, viewAs: $(".e-role", tr).value === "adminView", active: $(".e-active", tr).value === "1" };
       if (!data.name) return toast("姓名不可空白");
       if (id === me.id && (data.role !== "admin" || !data.active)
         && !(await appConfirm("變更自己的權限", "確定要取消自己的管理者權限或停用自己？之後將無法進入管理功能。", { okText: "確定變更", danger: true }))) return;
