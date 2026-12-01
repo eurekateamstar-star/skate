@@ -23,6 +23,12 @@ export default {
   async scheduled(event, env, ctx) {
     if (!env.LINE_MESSAGING_TOKEN) return;
     // 每月 1 號 09:00（台灣）：發薪資核對通知給有金額、還沒確認的人
+    // 月底 20:00（台灣）：29 號早上提醒後還沒發布班表 → 晚上再提醒一次
+    if (event.cron === "0 12 28-31 * *") {
+      const tp = new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10);
+      const LIFF = "https://liff.line.me/" + (env.LIFF_ID || "2012318362-VOU7aFr9");
+      return ctx.waitUntil(rosterRemind(env, new Firestore(env), tp, "pm", LIFF, null).then(r => console.log("rosterPm", r)).catch(e => console.error("rosterPm", e)));
+    }
     if (event.cron === "0 1 1 * *") return ctx.waitUntil(autoPayRemind(env).then(r => console.log("payRemind", JSON.stringify(r))).catch(e => console.error("payRemind", e)));
     ctx.waitUntil(runReminders(env, false, true).catch(e => console.error("reminder", e)));
   },
@@ -722,7 +728,7 @@ const NOTIFY = {
   dailyDigest: true,        // 每天早上 8:00 早安報告：昨天沒打卡、今天上班／請假、本週請假、待審核 → 一則給管理者
   shiftReminders: false,    // 上下班前後提醒員工（很耗訊息量，預設關閉）
   employeeResults: false,   // 審核結果、薪資發布、代班 → 通知員工（員工打開系統會跳出，預設不發 LINE）
-  rosterReminder: true      // 月底下個月班表還沒發布 → 29 號提醒排班的人（發布了就不發）
+  rosterReminder: true      // 下個月班表還沒發布 → 29 號早上、29 號晚上、月底最後一天提醒排班的人（發布了就不發）
 };
 const ROSTER_REMIND_TO = "郭佩珊";        // 負責排班的人（員工姓名）；找不到或沒綁 LINE 就改發給所有管理者
 const ROSTER_REMIND_DAY = 29;   // 每月 29 號提醒（2 月沒有 29 號就在月底最後一天）
@@ -807,25 +813,7 @@ async function runReminders(env, manual = false, daily = false) {
   }
 
   // 3b. 月底提醒排下個月班表（下個月班表還沒發布才發）
-  if (NOTIFY.rosterReminder && (manual || daily)) {
-    const [y, m, d] = today.split("-").map(Number);
-    const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
-    const isDay = d === Math.min(ROSTER_REMIND_DAY, last);
-    const nm = m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
-    if (isDay || manual) {
-      const r = await fs.getPath(`rosters/${nm}`);
-      if (!r?.publishedAt) {
-        const mark = (await fs.getPath(`reminders/${today}`)) || {};
-        if (!mark.rosterSent || manual) {
-          const msg = rosterCard(nm, !r, last - d, LIFF);
-          const who = (await fs.where("employees", "name", ROSTER_REMIND_TO)).find(e => e.active !== false && String(e.lineUid || "").startsWith("line:"));
-          if (who) { await push(env, who.lineUid.slice(5), msg).catch(() => {}); result.roster = ROSTER_REMIND_TO; }
-          else result.roster = `管理者 ${await toAdmins(msg)} 位`;
-          if (!manual) await fs.patchPath(`reminders/${today}`, { rosterSent: true });
-        }
-      } else result.roster = `${nm} 已發布`;
-    }
-  }
+  if (NOTIFY.rosterReminder && (manual || daily)) result.roster = await rosterRemind(env, fs, today, manual ? "manual" : "am", LIFF, toAdmins);
 
   // 4. 審核結果 → 通知員工（預設關閉）
   if (NOTIFY.employeeResults) {
@@ -883,8 +871,29 @@ async function runReminders(env, manual = false, daily = false) {
   return result;
 }
 
+// 月底排班提醒：29 號早上、29 號晚上（還沒發布才發）、月底最後一天早上（還沒發布才發）
+async function rosterRemind(env, fs, today, slot, LIFF, toAdmins) {
+  const [y, m, d] = today.split("-").map(Number);
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const rd = Math.min(ROSTER_REMIND_DAY, last);
+  const due = slot === "manual" || (slot === "am" && (d === rd || d === last)) || (slot === "pm" && d === rd);
+  if (!due) return "not_today";
+  const nm = m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
+  const r = await fs.getPath(`rosters/${nm}`);
+  if (r?.publishedAt) return `${nm} 已發布`;
+  const key = slot === "pm" ? "rosterSentPm" : "rosterSent";
+  const mark = (await fs.getPath(`reminders/${today}`)) || {};
+  if (mark[key] && slot !== "manual") return "already_sent";
+  const msg = rosterCard(nm, !r, last - d, LIFF, slot === "pm");
+  const who = (await fs.where("employees", "name", ROSTER_REMIND_TO)).find(e => e.active !== false && String(e.lineUid || "").startsWith("line:"));
+  let res;
+  if (who) { await push(env, who.lineUid.slice(5), msg).catch(() => {}); res = ROSTER_REMIND_TO; }
+  else if (toAdmins) res = `管理者 ${await toAdmins(msg)} 位`;
+  if (slot !== "manual") await fs.patchPath(`reminders/${today}`, { [key]: true });
+  return res;
+}
 // 排班提醒小卡（和薪資核對卡同一個樣式）
-function rosterCard(nm, none, left, LIFF) {
+function rosterCard(nm, none, left, LIFF, again = false) {
   const n = +nm.slice(5);
   const st = none ? ["還沒建立", "#d70015", "#fde8ea"] : ["還沒發布", "#b25000", "#fff1e0"];
   return {
@@ -892,7 +901,7 @@ function rosterCard(nm, none, left, LIFF) {
     contents: {
       type: "bubble", size: "kilo",
       header: { type: "box", layout: "vertical", backgroundColor: "#d70015", paddingAll: "16px", contents: [
-        { type: "text", text: `📅 記得排 ${n} 月班表`, weight: "bold", size: "lg", color: "#ffffff" },
+        { type: "text", text: `${again ? "⏰ 再提醒一次" : "📅 記得排"} ${n} 月班表`, weight: "bold", size: "lg", color: "#ffffff" },
         { type: "text", text: `${n}/1 前發布・員工才看得到班表`, size: "xs", color: "#ffffffdd", margin: "sm" }] },
       body: { type: "box", layout: "vertical", paddingAll: "16px", contents: [
         { type: "text", text: `${ROSTER_REMIND_TO}，辛苦了！`, weight: "bold", size: "md" },
