@@ -117,6 +117,40 @@ export default {
         return json({ ok: true, to: emp.name });
       } catch (e) { return json({ error: String(e?.message || e) }, 500); }
     }
+    // 薪資核對通知：管理者在後台算好每個人的數字 → 發 LINE 卡片給員工（toNames：測試時改發給指定的人）
+    if (path === "/admin-pay-remind") {
+      try {
+        const body = await req.json().catch(() => ({}));
+        const uid = await verifyFirebaseToken(body.token, env);
+        const fs = new Firestore(env);
+        const admin = uid && await fs.findByLineUid(uid);
+        if (!admin || admin.role !== "admin" || admin.active === false) return json({ error: "forbidden" }, 403);
+        const month = String(body.month || "");
+        if (!/^\d{4}-\d{2}$/.test(month)) return json({ error: "bad_month" }, 400);
+        const items = (Array.isArray(body.items) ? body.items : []).slice(0, 200);
+        const LIFF = "https://liff.line.me/" + (env.LIFF_ID || "2012318362-VOU7aFr9");
+        let testTo = null;
+        if (Array.isArray(body.toNames) && body.toNames.length) {
+          const all = await fs.listEmployees();
+          testTo = body.toNames.map(n => all.find(e => e.name === n && e.active !== false && String(e.lineUid || "").startsWith("line:"))).filter(Boolean);
+          if (!testTo.length) return json({ error: "找不到指定的人或還沒綁定 LINE" }, 404);
+        }
+        const sent = [], failed = [];
+        for (const it of items) {
+          const emp = await fs.get(String(it.empId || ""));
+          if (!emp) { failed.push({ empId: it.empId, error: "not_found" }); continue; }
+          const msg = payRemindCard(month, { ...it, name: emp.name }, LIFF);
+          if (testTo) msg.altText = "（測試）" + msg.altText;
+          const targets = testTo || (emp.active !== false && String(emp.lineUid || "").startsWith("line:") ? [emp] : []);
+          if (!targets.length) { failed.push({ empId: it.empId, name: emp.name, error: "no_line" }); continue; }
+          for (const t of targets) {
+            try { await push(env, t.lineUid.slice(5), msg); sent.push({ empId: it.empId, name: emp.name, to: t.name }); }
+            catch (e) { failed.push({ empId: it.empId, name: emp.name, to: t.name, error: String(e?.message || e) }); }
+          }
+        }
+        return json({ ok: true, sent, failed });
+      } catch (e) { return json({ error: String(e?.message || e) }, 500); }
+    }
     // 管理者測試：把「月底排班提醒」傳一則給自己看樣式
     if (path === "/test-roster-remind") {
       try {
@@ -834,6 +868,39 @@ function rosterCard(nm, none, left, LIFF) {
   return card(`📅 記得排 ${n} 月班表`, `${nm.slice(0, 4)}/${n}月班表${none ? "還沒建立" : "已經建立但還沒發布"}`,
     `${ROSTER_REMIND_TO}，${left ? `再 ${left} 天就到 ${n} 月了` : `明天就是 ${n} 月了`}，記得排好班表並按「發布」，員工才看得到喔！`,
     "前往排班", `${LIFF}?view=scheduling`, "#d70015");
+}
+// 薪資核對卡片：紅色標題 + 黑色數字列 + 加給/扣款 + 按鈕
+function payRemindCard(month, it, LIFF) {
+  const [y, m] = month.split("-").map(Number);
+  const nm = m === 12 ? 1 : m + 1;
+  const money = n => "$" + Math.round(+n || 0).toLocaleString("en-US");
+  const kpi = (v, label, color = "#ffffff") => ({ type: "box", layout: "vertical", flex: 1, contents: [
+    { type: "text", text: String(+v || 0), weight: "bold", size: "lg", color, align: "center" },
+    { type: "text", text: label, size: "xxs", color: "#bbbbbb", align: "center" }] });
+  const adj = [];
+  if (+it.bonus) adj.push({ type: "box", layout: "horizontal", margin: "md", contents: [
+    { type: "text", text: "💰 加給" + (it.note ? `（${String(it.note).slice(0, 20)}）` : ""), size: "sm", color: "#1d1d1f", flex: 3, wrap: true },
+    { type: "text", text: "+" + money(it.bonus), size: "sm", weight: "bold", color: "#1d7a3a", align: "end", flex: 2 }] });
+  if (+it.deduct) adj.push({ type: "box", layout: "horizontal", margin: "md", contents: [
+    { type: "text", text: "扣款" + (!+it.bonus && it.note ? `（${String(it.note).slice(0, 20)}）` : ""), size: "sm", color: "#1d1d1f", flex: 3, wrap: true },
+    { type: "text", text: "−" + money(it.deduct), size: "sm", weight: "bold", color: "#d70015", align: "end", flex: 2 }] });
+  return {
+    type: "flex", altText: `💰 ${m}月薪資核對：請在 ${nm}/5 前確認`,
+    contents: {
+      type: "bubble", size: "kilo",
+      header: { type: "box", layout: "vertical", backgroundColor: "#d70015", paddingAll: "16px", contents: [
+        { type: "text", text: `💰 ${m}月薪資核對`, weight: "bold", size: "lg", color: "#ffffff" },
+        { type: "text", text: `請在 ${nm}/5 前確認・確認後發放薪資`, size: "xs", color: "#ffffffdd", margin: "sm" }] },
+      body: { type: "box", layout: "vertical", paddingAll: "16px", contents: [
+        { type: "text", text: `${it.name}，辛苦了！`, weight: "bold", size: "md" },
+        { type: "box", layout: "horizontal", backgroundColor: "#1d1d1f", cornerRadius: "10px", paddingTop: "10px", paddingBottom: "10px", margin: "md", contents: [
+          kpi(it.n, "堂"), kpi(it.ok, "正常"), kpi(it.forgot, "忘記打卡", +it.forgot ? "#ff9f0a" : "#ffffff"), kpi(it.missing, "未打卡", +it.missing ? "#ff453a" : "#ffffff"), kpi(it.leave, "請假")] },
+        ...(adj.length ? [{ type: "separator", margin: "lg" }, ...adj] : []),
+        { type: "text", text: `請點下方按鈕核對每一堂的打卡紀錄${+it.bonus || +it.deduct ? "和金額" : ""}，沒問題按「確認無誤」；有問題直接點那一堂回報。`, size: "xs", color: "#86868b", wrap: true, margin: "lg" }] },
+      footer: { type: "box", layout: "vertical", paddingAll: "12px", contents: [
+        { type: "button", style: "primary", color: "#d70015", height: "sm", action: { type: "uri", label: "核對並確認薪資", uri: `${LIFF}?view=mypay&month=${month}` } }] }
+    }
+  };
 }
 function card(title, shift, detail, label, uri, color = "#0071e3") {
   return {

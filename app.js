@@ -4004,6 +4004,7 @@ function renderPayroll() {
           <label class="grow">備註<input data-adj="note" value="${esc(c.adj.note || "")}" placeholder="例：交通補貼、獎金"></label>
         </div>
         ${pay.conf[c.u.id]?.status === "issue" ? `<div class="pay-issue"><b>員工回報有問題</b>${Object.values(pay.conf[c.u.id].issues || {}).sort((a, b) => a.date.localeCompare(b.date)).map(i => `<div>・${dayLabel(i.date)} ${esc(i.name)}：${esc(i.note)}</div>`).join("")}${pay.conf[c.u.id].note ? `<div>・${esc(pay.conf[c.u.id].note)}</div>` : ""}</div>` : ""}
+        ${c.total > 0 ? `<div class="pay-remrow">${pay.conf[c.u.id]?.status === "ok" ? "✅ 員工已確認" : (pay.cfg.reminded?.[c.u.id] ? `已通知 ${fmtTs(pay.cfg.reminded[c.u.id])}` : "還沒發 LINE 通知")}${pay.conf[c.u.id]?.status !== "ok" ? `<button class="btn small" data-remind>📣 ${pay.cfg.reminded?.[c.u.id] ? "再催一次" : "發 LINE 通知"}</button>` : ""}</div>` : ""}
         ${pay.slips[c.u.id] ? `<div class="pay-pubrow">已發布 ${money(pay.slips[c.u.id].total)}・${fmtTs(pay.slips[c.u.id].publishedAt)}${Math.round(pay.slips[c.u.id].total) !== Math.round(c.total) ? `<button class="btn small primary" data-repub>重新發布</button>` : ""}<button class="btn small danger" data-unpub>取消發布</button></div>` : ""}
         <div class="inst-head">每堂明細 <span>（可手動改狀態，例如補請假）</span></div>
         <div class="inst-list">${inst.map(it => `<div class="inst">
@@ -4138,6 +4139,42 @@ $("#payPublish").onclick = async () => {
     loadPayroll();
   } catch (err) { appAlert("發布失敗", errMsg(err) + "\n請確認 firestore.rules 已更新。"); }
 };
+// LINE 通知員工核對薪資（只發有金額、還沒確認的人）
+const remindItem = c => ({ empId: c.u.id, n: c.list.filter(it => it.st !== "future").length, ok: c.ok, forgot: c.forgot, missing: c.missing, leave: c.leave,
+  bonus: +c.adj.bonus || 0, deduct: +c.adj.deduct || 0, note: c.adj.note || "", total: c.total });
+async function sendPayRemind(rows, extra = {}) {
+  const r = await fetch(WORKER_URL.replace(/\/$/, "") + "/admin-pay-remind", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token: await auth.currentUser.getIdToken(), month: pay.month, items: rows.map(remindItem), ...extra }) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error === "forbidden" ? "只有管理者可以發送" : r.status === 404 ? "Worker 還沒部署新版本" : (d.error || "HTTP " + r.status));
+  if (!extra.toNames) {
+    const now = new Date().toISOString(), reminded = { ...(pay.cfg.reminded || {}) };
+    (d.sent || []).forEach(x => reminded[x.empId] = now);
+    savePayCfg({ reminded });
+  }
+  return d;
+}
+const remindReport = d => {
+  const why = { no_line: "還沒綁定 LINE", not_found: "找不到員工" };
+  return `已發送 ${d.sent.length} 則` + (d.failed?.length ? `\n\n沒發成功：\n${d.failed.map(f => `・${f.name || f.empId}：${why[f.error] || f.error}`).join("\n")}` : "");
+};
+$("#payRemindAll").onclick = async () => {
+  const all = selectedEmps().map(calcEmp).filter(c => c.total > 0);
+  const rows = all.filter(c => pay.conf?.[c.u.id]?.status !== "ok");
+  if (!rows.length) return toast(all.length ? "有金額的人都已經確認了" : "沒有有金額的人");
+  const [y, m] = pay.month.split("-");
+  if (!(await appConfirm("LINE 通知核對薪資", `${+y}年${+m}月・發給 ${rows.length} 人（只發有金額、還沒確認的人）：\n${rows.map(c => c.u.name).join("、")}\n\n員工會收到薪資核對卡片，請在 ${+m === 12 ? 1 : +m + 1}/5 前確認。`, { okText: "發送" }))) return;
+  try { toast("發送中…"); appAlert("LINE 通知核對", remindReport(await sendPayRemind(rows))); renderPayroll(); }
+  catch (err) { appAlert("發送失敗", err.message || String(err)); }
+};
+$("#payList").addEventListener("click", async e => {
+  if (!e.target.closest("[data-remind]")) return;
+  const id = e.target.closest(".pay-card").dataset.eid;
+  const u = allEmps.find(x => x.id === id); if (!u) return;
+  if (!(await appConfirm("催確認", `再發一次薪資核對卡片給「${u.name}」？`, { okText: "發送" }))) return;
+  try { const d = await sendPayRemind([calcEmp(u)]); d.sent.length ? toast(`已通知 ${u.name}`) : appAlert("沒發成功", remindReport(d)); renderPayroll(); }
+  catch (err) { appAlert("發送失敗", err.message || String(err)); }
+});
 $("#payList").addEventListener("click", async e => {
   if (!e.target.closest("[data-repub]")) return;
   const id = e.target.closest(".pay-card").dataset.eid;
