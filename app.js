@@ -4007,7 +4007,7 @@ function renderPayroll() {
         </div>
         ${pay.conf[c.u.id]?.status === "issue" ? `<div class="pay-issue"><b>員工回報有問題</b>${Object.values(pay.conf[c.u.id].issues || {}).sort((a, b) => a.date.localeCompare(b.date)).map(i => `<div>・${dayLabel(i.date)} ${esc(i.name)}：${esc(i.note)}</div>`).join("")}${pay.conf[c.u.id].note ? `<div>・${esc(pay.conf[c.u.id].note)}</div>` : ""}</div>` : ""}
         ${c.total > 0 ? `<div class="pay-remrow">${pay.conf[c.u.id]?.status === "ok" ? "✅ 員工已確認" : (pay.cfg.reminded?.[c.u.id] ? `已通知 ${fmtTs(pay.cfg.reminded[c.u.id])}` : "還沒發 LINE 通知")}${pay.conf[c.u.id]?.status !== "ok" ? `<button class="btn small" data-remind>📣 ${pay.cfg.reminded?.[c.u.id] ? "再催一次" : "發 LINE 通知"}</button>` : ""}</div>` : ""}
-        ${pay.slips[c.u.id] ? `<div class="pay-pubrow">已發布 ${money(pay.slips[c.u.id].total)}・${fmtTs(pay.slips[c.u.id].publishedAt)}${Math.round(pay.slips[c.u.id].total) !== Math.round(c.total) ? `<button class="btn small primary" data-repub>重新發布</button>` : ""}<button class="btn small danger" data-unpub>取消發布</button></div>` : ""}
+        ${pay.slips[c.u.id] ? `<div class="pay-pubrow">已發布 ${money(pay.slips[c.u.id].total)}・${fmtTs(pay.slips[c.u.id].publishedAt)}${Math.round(pay.slips[c.u.id].total) !== Math.round(c.total) ? `<button class="btn small primary" data-repub>重新發布</button>` : ""}<button class="btn small danger" data-unpub>取消發布</button></div>${slipDiffHtml(pay.slips[c.u.id], c)}` : ""}
         <div class="inst-head">每堂明細 <span>（可手動改狀態，例如補請假）</span></div>
         <div class="inst-list">${inst.map(it => `<div class="inst">
           <span class="inst-date">${dayLabel(it.date)}</span>
@@ -4112,6 +4112,28 @@ function payStateTags(c) {
   const conf = cf?.status === "ok" ? `<span class="tag ok">員工已確認</span>` : cf?.status === "issue" ? `<span class="tag bad">員工回報 ${Object.keys(cf.issues || {}).length || 1} 堂有問題</span>` : `<span class="tag muted">員工未確認</span>`;
   const pub = !sl ? "" : Math.round(sl.total) === Math.round(c.total) ? `<span class="tag ok">已發布</span>` : `<span class="tag warn">已改動，需重新發布</span>`;
   return conf + pub;
+}
+// 已發布的薪資單 vs 現在：列出哪裡不一樣
+function slipDiffHtml(sl, c) {
+  if (Math.round(sl.total) === Math.round(c.total)) return "";
+  const out = [];
+  const before = {}, now = {};
+  (sl.groups || []).forEach(g => before[g.name] = g);
+  c.groups.forEach(g => now[g.name] = g);
+  new Set([...Object.keys(before), ...Object.keys(now)]).forEach(n => {
+    const a = before[n], b = now[n];
+    const an = a?.paidN || 0, bn = b?.paidN || 0, as = a?.sub || 0, bs = b?.sub || 0;
+    if (an === bn && Math.round(as) === Math.round(bs)) return;
+    out.push(`${esc(n)}：${an} 堂 ${money(as)} → <b>${bn} 堂 ${money(bs)}</b>`);
+  });
+  if ((+sl.bonus || 0) !== (+c.adj.bonus || 0)) out.push(`加給：${money(+sl.bonus || 0)} → <b>${money(+c.adj.bonus || 0)}</b>`);
+  if ((+sl.deduct || 0) !== (+c.adj.deduct || 0)) out.push(`扣款：${money(+sl.deduct || 0)} → <b>${money(+c.adj.deduct || 0)}</b>`);
+  const pub = new Date((sl.publishedAt?.toDate?.() || new Date(sl.publishedAt || 0)));
+  const pubYm = `${pub.getFullYear()}-${String(pub.getMonth() + 1).padStart(2, "0")}`;
+  const early = pubYm <= pay.month;
+  return `<div class="pay-diff"><b>發布後有變動：${money(sl.total)} → ${money(c.total)}</b>
+    ${out.map(x => `<div>・${x}</div>`).join("")}
+    ${early ? `<div class="pay-diff-tip">⚠️ 這份是在 ${fmtTs(sl.publishedAt)}（月份還沒結束）發布的，之後的打卡都沒算進去。員工目前看到的是舊金額，建議先「取消發布」，等員工確認後再發布。</div>` : `<div class="pay-diff-tip">員工目前看到的是 ${money(sl.total)}，按「重新發布」會更新成 ${money(c.total)}。</div>`}</div>`;
 }
 function slipOf(c) {
   return {
