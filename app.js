@@ -3985,6 +3985,8 @@ function renderPayroll() {
         ${c.groups.map(g => `<tr><td><span class="dot" style="background:${esc(g.color)}"></span>${esc(g.name)}</td>
           <td>${g.n.ok || ""}</td><td class="o">${g.n.forgot || ""}</td><td class="r">${g.n.missing || ""}</td><td>${(g.n.leave || 0) + (g.n.absent || 0) || ""}</td>
           <td><b>${g.paidN}</b></td><td class="${g.paidN && !g.rate ? "r" : ""}">${g.rate ? money(g.rate) : "未設定"}</td><td><b>${money(g.sub)}</b></td></tr>`).join("")}
+        ${+c.adj.bonus ? `<tr class="adj"><td colspan="7">加給${c.adj.note ? `（${esc(c.adj.note)}）` : ""}</td><td><b class="g">+${money(c.adj.bonus)}</b></td></tr>` : ""}
+        ${+c.adj.deduct ? `<tr class="adj"><td colspan="7">扣款${!+c.adj.bonus && c.adj.note ? `（${esc(c.adj.note)}）` : ""}</td><td><b class="r">−${money(c.adj.deduct)}</b></td></tr>` : ""}
         </tbody></table>
         <div class="pay-adj">
           <label>加給<input type="number" data-adj="bonus" value="${c.adj.bonus || ""}" placeholder="0"></label>
@@ -3992,7 +3994,7 @@ function renderPayroll() {
           <label class="grow">備註<input data-adj="note" value="${esc(c.adj.note || "")}" placeholder="例：交通補貼、獎金"></label>
         </div>
         ${pay.conf[c.u.id]?.status === "issue" ? `<div class="pay-issue"><b>員工回報有問題</b>${Object.values(pay.conf[c.u.id].issues || {}).sort((a, b) => a.date.localeCompare(b.date)).map(i => `<div>・${dayLabel(i.date)} ${esc(i.name)}：${esc(i.note)}</div>`).join("")}${pay.conf[c.u.id].note ? `<div>・${esc(pay.conf[c.u.id].note)}</div>` : ""}</div>` : ""}
-        ${pay.slips[c.u.id] ? `<div class="pay-pubrow">已發布 ${money(pay.slips[c.u.id].total)}・${fmtTs(pay.slips[c.u.id].publishedAt)}<button class="btn small danger" data-unpub>取消發布</button></div>` : ""}
+        ${pay.slips[c.u.id] ? `<div class="pay-pubrow">已發布 ${money(pay.slips[c.u.id].total)}・${fmtTs(pay.slips[c.u.id].publishedAt)}${Math.round(pay.slips[c.u.id].total) !== Math.round(c.total) ? `<button class="btn small primary" data-repub>重新發布</button>` : ""}<button class="btn small danger" data-unpub>取消發布</button></div>` : ""}
         <div class="inst-head">每堂明細 <span>（可手動改狀態，例如補請假）</span></div>
         <div class="inst-list">${inst.map(it => `<div class="inst">
           <span class="inst-date">${dayLabel(it.date)}</span>
@@ -4056,9 +4058,27 @@ $("#payList").onchange = e => {
     const id = card.dataset.eid;
     const adjust = { ...pay.cfg.adjust, [id]: { ...(pay.cfg.adjust[id] || {}), [e.target.dataset.adj]: e.target.type === "number" ? (+e.target.value || 0) : e.target.value } };
     savePayCfg({ adjust });
+    syncSlipAdj(id);
     renderPayroll();
   }
 };
+// 已發布的薪資：改加給／扣款／備註時，自動同步到員工看到的薪資單（不重發 LINE 通知）
+const slipSyncT = {};
+function syncSlipAdj(id) {
+  if (!pay.slips[id]) return;
+  clearTimeout(slipSyncT[id]);
+  slipSyncT[id] = setTimeout(async () => {
+    const u = selectedEmps().find(x => x.id === id) || allEmps.find(x => x.id === id);
+    if (!u || !pay.slips[id]) return;
+    const c = calcEmp(u), sl = slipOf(c);
+    const patch = { total: sl.total, base: sl.base, bonus: sl.bonus, deduct: sl.deduct, note: sl.note, groups: sl.groups, items: sl.items, updatedAt: serverTimestamp(), updatedBy: me.name };
+    try {
+      await updateDoc(doc(db, "payslips", `${pay.month}_${id}`), patch);
+      Object.assign(pay.slips[id], patch);
+      renderPayroll();
+    } catch (err) { toast("同步薪資單失敗：" + errMsg(err)); }
+  }, 800);
+}
 
 const fmtTs = t => { const d = t?.toDate ? t.toDate() : t ? new Date(t) : null; return d ? `${d.getMonth() + 1}/${d.getDate()} ${hm(d)}` : ""; };
 function payStateTags(c) {
@@ -4095,6 +4115,14 @@ $("#payPublish").onclick = async () => {
     loadPayroll();
   } catch (err) { appAlert("發布失敗", errMsg(err) + "\n請確認 firestore.rules 已更新。"); }
 };
+$("#payList").addEventListener("click", async e => {
+  if (!e.target.closest("[data-repub]")) return;
+  const id = e.target.closest(".pay-card").dataset.eid;
+  const u = allEmps.find(x => x.id === id);
+  if (!u) return;
+  try { await setDoc(doc(db, "payslips", `${pay.month}_${id}`), slipOf(calcEmp(u))); toast(`已重新發布 ${u.name} 的薪資`); loadPayroll(); }
+  catch (err) { toast("失敗：" + errMsg(err)); }
+});
 $("#payList").addEventListener("click", async e => {
   if (!e.target.closest("[data-unpub]")) return;
   const id = e.target.closest(".pay-card").dataset.eid;

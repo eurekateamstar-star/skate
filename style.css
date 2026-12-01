@@ -360,6 +360,10 @@ details.card[open] summary::after{transform:rotate(-135deg)}
 .pay-tbl td:first-child .dot{display:inline-block;margin-right:6px;vertical-align:1px}
 .pay-tbl td.o{color:var(--orange-d)}
 .pay-tbl td.r{color:var(--red)}
+.pay-tbl tr.adj td{text-align:left}
+.pay-tbl tr.adj td:last-child{text-align:right}
+.pay-tbl b.g{color:#1d7a3a}
+.pay-tbl b.r{color:var(--red)}
 .pay-adj{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0 6px}
 .pay-adj label{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text-2)}
 .pay-adj label input{width:110px}
@@ -654,7 +658,7 @@ button,.tabbar a,.sidebar a,.sheet-grid a,.day-row,.check-item,.chip,.rec{-webki
   .ph-tags{order:3;flex-basis:100%}
   .ph-total{margin-left:auto}
   .pay-detail{padding:4px 12px 16px}
-  .pay-tbl th:nth-child(n+2):nth-child(-n+5),.pay-tbl td:nth-child(n+2):nth-child(-n+5){display:none}
+  .pay-tbl th:nth-child(n+2):nth-child(-n+5),.pay-tbl tr:not(.adj) td:nth-child(n+2):nth-child(-n+5){display:none}
   .pay-adj label{flex:1 1 40%}
   .pay-adj label input{width:100%}
   .pay-tbl th,.pay-tbl td{padding:8px 4px;font-size:12.5px}
