@@ -21,7 +21,10 @@
 export default {
   // 排程（Cron Trigger，每天台灣時間 08:00）：還沒審核的申請彙整一則給管理者
   async scheduled(event, env, ctx) {
-    if (env.LINE_MESSAGING_TOKEN) ctx.waitUntil(runReminders(env, false, true).catch(e => console.error("reminder", e)));
+    if (!env.LINE_MESSAGING_TOKEN) return;
+    // 每月 1 號 09:00（台灣）：發薪資核對通知給有金額、還沒確認的人
+    if (event.cron === "0 1 1 * *") return ctx.waitUntil(autoPayRemind(env).then(r => console.log("payRemind", JSON.stringify(r))).catch(e => console.error("payRemind", e)));
+    ctx.waitUntil(runReminders(env, false, true).catch(e => console.error("reminder", e)));
   },
   async fetch(req, env, ctx) {
     const cors = {
@@ -115,6 +118,23 @@ export default {
         msg.altText = "（測試）" + msg.altText;
         await push(env, uid.slice(5), msg);
         return json({ ok: true, to: emp.name });
+      } catch (e) { return json({ error: String(e?.message || e) }, 500); }
+    }
+    // 管理者：預覽／立即執行「每月 1 號自動薪資核對通知」（preview=1 只回傳名單）
+    if (path === "/admin-pay-remind-auto") {
+      try {
+        const body = await req.json().catch(() => ({}));
+        const uid = await verifyFirebaseToken(body.token, env);
+        const fs = new Firestore(env);
+        const admin = uid && await fs.findByLineUid(uid);
+        if (!admin || admin.role !== "admin" || admin.active === false) return json({ error: "forbidden" }, 403);
+        if (body.preview) {
+          const tp = new Date(Date.now() + 8 * 3600e3), y = tp.getUTCFullYear(), m = tp.getUTCMonth() + 1;
+          const month = body.month || (m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, "0")}`);
+          const { conf, rows } = await calcPayMonth(fs, month);
+          return json({ ok: true, month, rows: rows.map(r => ({ name: r.emp.name, total: r.total, n: r.n, bonus: r.bonus, confirmed: conf[r.empId]?.status === "ok", line: String(r.emp.lineUid || "").startsWith("line:") })) });
+        }
+        return json({ ok: true, ...(await autoPayRemind(env)) });
       } catch (e) { return json({ error: String(e?.message || e) }, 500); }
     }
     // 薪資核對通知：管理者在後台算好每個人的數字 → 發 LINE 卡片給員工（toNames：測試時改發給指定的人）
@@ -868,6 +888,62 @@ function rosterCard(nm, none, left, LIFF) {
   return card(`📅 記得排 ${n} 月班表`, `${nm.slice(0, 4)}/${n}月班表${none ? "還沒建立" : "已經建立但還沒發布"}`,
     `${ROSTER_REMIND_TO}，${left ? `再 ${left} 天就到 ${n} 月了` : `明天就是 ${n} 月了`}，記得排好班表並按「發布」，員工才看得到喔！`,
     "前往排班", `${LIFF}?view=scheduling`, "#d70015");
+}
+// 在 Worker 端算每個人上個月的薪資數字（和後台「薪資計算」同一套規則）
+async function calcPayMonth(fs, month) {
+  const [emps, shifts, att, sch, cfgDoc, ratesDoc, confs] = await Promise.all([
+    fs.listEmployees(), fs.list("shiftTypes"), fs.where("attendance", "month", month), fs.where("schedules", "month", month),
+    fs.getPath(`payroll/${month}`), fs.getPath("payRates/all"), fs.where("payConfirm", "month", month)]);
+  const dev = new Set(emps.filter(e => e.dev).map(e => e.id));
+  const shiftMap = Object.fromEntries(shifts.map(x => [x.id, x]));
+  const cfg = { overrides: {}, adjust: {}, payForgot: true, payMissing: false, ...(cfgDoc || {}) };
+  const rates = ratesDoc?.rates || {};
+  const tp = new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10);
+  const byKey = {};
+  att.filter(r => !dev.has(r.empId)).forEach(r => (byKey[`${r.empId}_${r.date}_${r.shiftId || "x:" + (r.shiftName || "")}`] ??= []).push(r));
+  const items = [], seen = new Set();
+  sch.filter(x => !dev.has(x.empId)).forEach(x => (x.shiftIds || []).forEach(sid => {
+    const k = `${x.empId}_${x.date}_${sid}`; seen.add(k);
+    items.push({ key: k, empId: x.empId, date: x.date, sid, recs: byKey[k] || [], leave: x.leave?.[sid] });
+  }));
+  Object.entries(byKey).forEach(([k, list]) => { if (!seen.has(k)) items.push({ key: k, empId: list[0].empId, date: list[0].date, sid: list[0].shiftId || null, sname: list[0].shiftName, recs: list }); });
+  const paid = st => st === "ok" || (st === "forgot" && cfg.payForgot !== false) || (st === "missing" && cfg.payMissing);
+  const list = items.map(it => {
+    const sh = shiftMap[it.sid];
+    const hasIn = it.recs.some(r => r.type === "in"), hasOut = it.recs.some(r => r.type === "out");
+    const auto = it.leave || sh?.cat === "leave" || /假/.test(sh?.name || it.sname || "") ? "leave" : hasIn && hasOut ? "ok" : hasIn || hasOut ? "forgot" : it.date < tp ? "missing" : "future";
+    return { ...it, st: (typeof cfg.overrides[it.key] === "string" && cfg.overrides[it.key]) || auto };
+  }).filter(it => it.st !== "future");
+  const active = emps.filter(e => e.active !== false && !e.dev);
+  const ids = Array.isArray(cfg.empIds) ? cfg.empIds : null;
+  const sel = ids ? active.filter(u => ids.includes(u.id)) : active.filter(u => list.some(it => it.empId === u.id));
+  const conf = Object.fromEntries(confs.map(c => [c.empId, c]));
+  return { cfg, conf, rows: sel.map(u => {
+    const l = list.filter(it => it.empId === u.id), cnt = st => l.filter(it => it.st === st).length;
+    const base = l.filter(it => paid(it.st) && it.sid).reduce((a, it) => a + (+rates[u.id]?.[it.sid] || 0), 0);
+    const adj = cfg.adjust[u.id] || {};
+    return { emp: u, empId: u.id, n: l.length, ok: cnt("ok"), forgot: cnt("forgot"), missing: cnt("missing"), leave: cnt("leave") + cnt("absent"),
+      bonus: +adj.bonus || 0, deduct: +adj.deduct || 0, note: typeof adj.note === "string" ? adj.note : "", total: base + (+adj.bonus || 0) - (+adj.deduct || 0) };
+  }) };
+}
+async function autoPayRemind(env) {
+  const tp = new Date(Date.now() + 8 * 3600e3);
+  const y = tp.getUTCFullYear(), m = tp.getUTCMonth() + 1;
+  const month = m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, "0")}`;
+  const fs = new Firestore(env);
+  const LIFF = "https://liff.line.me/" + (env.LIFF_ID || "2012318362-VOU7aFr9");
+  const { cfg, conf, rows } = await calcPayMonth(fs, month);
+  const sent = [], skipped = [];
+  const reminded = Object.fromEntries(Object.entries(cfg.reminded || {}).filter(([k, v]) => typeof v === "string" && k !== "id" && k !== "_updateTime"));
+  for (const r of rows) {
+    if (!(r.total > 0)) { skipped.push({ name: r.emp.name, why: "no_amount" }); continue; }
+    if (conf[r.empId]?.status === "ok") { skipped.push({ name: r.emp.name, why: "confirmed" }); continue; }
+    if (!String(r.emp.lineUid || "").startsWith("line:")) { skipped.push({ name: r.emp.name, why: "no_line" }); continue; }
+    try { await push(env, r.emp.lineUid.slice(5), payRemindCard(month, { ...r, name: r.emp.name }, LIFF)); sent.push(r.emp.name); reminded[r.empId] = new Date().toISOString(); }
+    catch (e) { skipped.push({ name: r.emp.name, why: String(e?.message || e) }); }
+  }
+  if (sent.length) await fs.patchPath(`payroll/${month}`, { reminded }).catch(e => console.error("reminded", e));
+  return { month, sent, skipped };
 }
 // 薪資核對卡片：紅色標題 + 黑色數字列 + 加給/扣款 + 按鈕
 function payRemindCard(month, it, LIFF) {
