@@ -722,10 +722,10 @@ const NOTIFY = {
   dailyDigest: true,        // 每天早上 8:00 早安報告：昨天沒打卡、今天上班／請假、本週請假、待審核 → 一則給管理者
   shiftReminders: false,    // 上下班前後提醒員工（很耗訊息量，預設關閉）
   employeeResults: false,   // 審核結果、薪資發布、代班 → 通知員工（員工打開系統會跳出，預設不發 LINE）
-  rosterReminder: true      // 月底下個月班表還沒發布 → 提醒排班的人（25 號、28 號、月底最後一天各一次，發布了就不發）
+  rosterReminder: true      // 月底下個月班表還沒發布 → 29 號提醒排班的人（發布了就不發）
 };
 const ROSTER_REMIND_TO = "郭佩珊";        // 負責排班的人（員工姓名）；找不到或沒綁 LINE 就改發給所有管理者
-const ROSTER_REMIND_DAYS = [25, 28, "last"];
+const ROSTER_REMIND_DAY = 29;   // 每月 29 號提醒（2 月沒有 29 號就在月底最後一天）
 const DIGEST_AT = 8 * 60;   // 08:00
 
 async function runReminders(env, manual = false, daily = false) {
@@ -810,7 +810,7 @@ async function runReminders(env, manual = false, daily = false) {
   if (NOTIFY.rosterReminder && (manual || daily)) {
     const [y, m, d] = today.split("-").map(Number);
     const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
-    const isDay = ROSTER_REMIND_DAYS.some(x => x === "last" ? d === last : d === x);
+    const isDay = d === Math.min(ROSTER_REMIND_DAY, last);
     const nm = m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
     if (isDay || manual) {
       const r = await fs.getPath(`rosters/${nm}`);
@@ -883,11 +883,31 @@ async function runReminders(env, manual = false, daily = false) {
   return result;
 }
 
+// 排班提醒小卡（和薪資核對卡同一個樣式）
 function rosterCard(nm, none, left, LIFF) {
   const n = +nm.slice(5);
-  return card(`📅 記得排 ${n} 月班表`, `${nm.slice(0, 4)}/${n}月班表${none ? "還沒建立" : "已經建立但還沒發布"}`,
-    `${ROSTER_REMIND_TO}，${left ? `再 ${left} 天就到 ${n} 月了` : `明天就是 ${n} 月了`}，記得排好班表並按「發布」，員工才看得到喔！`,
-    "前往排班", `${LIFF}?view=scheduling`, "#d70015");
+  const st = none ? ["還沒建立", "#d70015", "#fde8ea"] : ["還沒發布", "#b25000", "#fff1e0"];
+  return {
+    type: "flex", altText: `📅 記得排 ${n} 月班表：${left ? `再 ${left} 天就到 ${n} 月` : `明天就是 ${n} 月`}`,
+    contents: {
+      type: "bubble", size: "kilo",
+      header: { type: "box", layout: "vertical", backgroundColor: "#d70015", paddingAll: "16px", contents: [
+        { type: "text", text: `📅 記得排 ${n} 月班表`, weight: "bold", size: "lg", color: "#ffffff" },
+        { type: "text", text: `${n}/1 前發布・員工才看得到班表`, size: "xs", color: "#ffffffdd", margin: "sm" }] },
+      body: { type: "box", layout: "vertical", paddingAll: "16px", contents: [
+        { type: "text", text: `${ROSTER_REMIND_TO}，辛苦了！`, weight: "bold", size: "md" },
+        { type: "box", layout: "horizontal", backgroundColor: "#1d1d1f", cornerRadius: "10px", paddingAll: "12px", margin: "md", alignItems: "center", contents: [
+          { type: "box", layout: "vertical", flex: 1, contents: [
+            { type: "text", text: left ? `再 ${left} 天` : "明天", weight: "bold", size: "xl", color: "#ffffff", align: "center" },
+            { type: "text", text: `就到 ${n} 月`, size: "xxs", color: "#bbbbbb", align: "center" }] },
+          { type: "box", layout: "vertical", flex: 1, contents: [
+            { type: "text", text: st[0], weight: "bold", size: "lg", color: none ? "#ff453a" : "#ff9f0a", align: "center" },
+            { type: "text", text: `${n} 月班表`, size: "xxs", color: "#bbbbbb", align: "center" }] }] },
+        { type: "text", text: "排好班表後記得按「發布」，員工才看得到喔！", size: "xs", color: "#86868b", wrap: true, margin: "lg" }] },
+      footer: { type: "box", layout: "vertical", paddingAll: "12px", contents: [
+        { type: "button", style: "primary", color: "#d70015", height: "sm", action: { type: "uri", label: "前往排班", uri: `${LIFF}?view=scheduling` } }] }
+    }
+  };
 }
 // 在 Worker 端算每個人上個月的薪資數字（和後台「薪資計算」同一套規則）
 async function calcPayMonth(fs, month) {
