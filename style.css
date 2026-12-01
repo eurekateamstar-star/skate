@@ -777,6 +777,8 @@ button,.tabbar a,.sidebar a,.sheet-grid a,.day-row,.check-item,.chip,.rec{-webki
 .mp-tbl td{padding:8px 4px;border-bottom:1px solid var(--sep-2,#eee)}
 .mp-tbl td:not(:first-child),.mp-tbl th:not(:first-child){text-align:right;white-space:nowrap}
 .mp-tbl tr.adj td{color:var(--text-2)}
+.mp-row.mp-adj{background:#f2fbf4}
+.mp-row.mp-adj .mp-t b{color:#1d7a3a}
 .mp-foot{margin-top:10px;font-size:12.5px;color:var(--muted)}
 .mp-confirm{margin-top:12px}
 .mp-stats{display:flex;gap:6px;flex-wrap:wrap}

@@ -4233,9 +4233,24 @@ function renderMyPay() {
       : cf?.status === "issue" ? `<div class="mp-cf bad">❗ 已回報 ${Object.keys(cf.issues || {}).length || 1} 堂有問題，等管理者確認${cf.note ? `<br>${esc(cf.note)}` : ""}</div><button class="btn mp-okbtn" data-mp="ok">問題已解決，確認無誤</button>`
       : `<button class="btn primary mp-okbtn" data-mp="ok">確認無誤</button>`}
     <p class="hint mp-tip">有問題？直接點下方<b>有問題的那一堂</b>回報</p>`;
-  $("#mpListTitle").textContent = `打卡明細（${mp.items.length} 堂）`;
   const iss = mp.conf?.issues || {};
-  $("#mpList").innerHTML = mp.items.map(it => {
+  // 加給／扣款：放進明細讓員工一起確認
+  const aj = sl ? { bonus: +sl.bonus || 0, deduct: +sl.deduct || 0, note: sl.note || "" } : mp.adj || {};
+  const [ay, am] = mp.month.split("-").map(Number);
+  const lastDay = ymd(new Date(ay, am, 0));
+  mp.adjItems = [aj.bonus ? { key: "adj_bonus", date: lastDay, name: "加給" + (aj.note ? `（${aj.note}）` : ""), amt: "+" + money(aj.bonus) } : null,
+    aj.deduct ? { key: "adj_deduct", date: lastDay, name: "扣款" + (!aj.bonus && aj.note ? `（${aj.note}）` : ""), amt: "−" + money(aj.deduct) } : null].filter(Boolean);
+  const adjHtml = mp.adjItems.map(a => {
+    const is = iss[a.key];
+    return `<div class="mp-row mp-adj ${is ? "issue" : ""}" data-key="${a.key}">
+      <span class="mp-date">本月</span>
+      <span class="mp-name">💰 ${esc(a.name)}</span>
+      <span class="mp-t"><b>${a.amt}</b></span>
+      <span class="tag ${is ? "bad" : cf?.status === "ok" ? "ok" : "warn"}">${is ? "已回報" : cf?.status === "ok" ? "已確認" : "待確認"}</span>
+      ${is ? `<div class="mp-issue">❗ ${esc(is.note)}</div>` : ""}</div>`;
+  }).join("");
+  $("#mpListTitle").textContent = `打卡明細（${mp.items.length} 堂${mp.adjItems.length ? "＋加給/扣款" : ""}）`;
+  $("#mpList").innerHTML = adjHtml + mp.items.map(it => {
     const [cls, txt] = MP_ST[it.st] || ["", it.st];
     const is = iss[it.key];
     return `<div class="mp-row ${it.st === "future" ? "fut" : ""} ${is ? "issue" : ""}" data-key="${esc(it.key)}">
@@ -4244,7 +4259,7 @@ function renderMyPay() {
       <span class="mp-t">${it.st === "leave" ? "—" : `${it.inT || "--:--"} → ${it.outT || "--:--"}`}</span>
       <span class="tag ${is ? "bad" : cls}">${is ? "已回報" : txt}</span>
       ${is ? `<div class="mp-issue">❗ ${esc(is.note)}</div>` : ""}</div>`;
-  }).join("") || `<p class="empty" style="padding:16px">這個月沒有排班或打卡紀錄</p>`;
+  }).join("") || (adjHtml ? "" : `<p class="empty" style="padding:16px">這個月沒有排班或打卡紀錄</p>`);
 }
 $("#mpMonth").onchange = () => loadMyPay();
 $("#mpPay").onclick = async e => {
@@ -4423,11 +4438,12 @@ async function saveMpConf(status, issues) {
 }
 $("#mpList").onclick = async e => {
   const row = e.target.closest(".mp-row"); if (!row) return;
-  const it = mp.items.find(x => x.key === row.dataset.key); if (!it) return;
+  const ai = (mp.adjItems || []).find(x => x.key === row.dataset.key);
+  const it = ai || mp.items.find(x => x.key === row.dataset.key); if (!it) return;
   const issues = { ...(mp.conf?.issues || {}) };
   const cur = issues[it.key];
-  const res = await appDialog({ title: "這堂有問題", message: `${dayLabel(it.date)}　${it.name}\n打卡：${it.inT || "--:--"} → ${it.outT || "--:--"}（${MP_ST[it.st]?.[1] || ""}）`,
-    input: { type: "text", placeholder: "例：有上班但忘了打下班卡、實際 16:00–17:30", value: cur?.note || "" },
+  const res = await appDialog({ title: ai ? "金額有問題" : "這堂有問題", message: ai ? `${it.name}　${it.amt}` : `${dayLabel(it.date)}　${it.name}\n打卡：${it.inT || "--:--"} → ${it.outT || "--:--"}（${MP_ST[it.st]?.[1] || ""}）`,
+    input: { type: "text", placeholder: ai ? "例：金額應該是 6,000" : "例：有上班但忘了打下班卡、實際 16:00–17:30", value: cur?.note || "" },
     buttons: cur ? [{ text: "更新說明", value: true, style: "primary" }, { text: "取消回報", value: "del", style: "danger" }, { text: "關閉", value: false }]
       : [{ text: "取消", value: false }, { text: "回報", value: true, style: "primary" }] });
   if (res === false) return;
