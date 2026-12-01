@@ -3927,6 +3927,11 @@ async function loadPayroll() {
 
   renderPayEmps();
   renderPayroll();
+  // 已發布的薪資單若加給／扣款／備註跟目前設定不同，自動同步給員工
+  if (!isViewAs()) Object.keys(pay.slips).forEach(id => {
+    const a = pay.cfg.adjust[id] || {}, sl = pay.slips[id];
+    if ((+a.bonus || 0) !== (+sl.bonus || 0) || (+a.deduct || 0) !== (+sl.deduct || 0) || (a.note || "") !== (sl.note || "")) syncSlipAdj(id);
+  });
 }
 
 const paid = st => st === "ok" || (st === "forgot" && pay.cfg.payForgot !== false) || (st === "missing" && pay.cfg.payMissing);
