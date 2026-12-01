@@ -3889,7 +3889,8 @@ async function loadPayroll() {
     getDocs(query(collection(db, "payslips"), where("month", "==", month))).catch(() => null)
   ]);
   pay.conf = {}; confSnap?.forEach(d => pay.conf[d.data().empId] = d.data());
-  pay.slips = {}; slipSnap?.forEach(d => pay.slips[d.data().empId] = d.data());
+  pay.slips = {}; pay.adjDocs = {};
+  slipSnap?.forEach(d => { const x = d.data(); if (x.kind === "adj") pay.adjDocs[x.empId] = x; else pay.slips[x.empId] = x; });
   pay.month = month;
   pay.cfg = { empIds: null, overrides: {}, adjust: {}, payForgot: true, payMissing: false, ...(cfgSnap.exists() ? cfgSnap.data() : {}) };
   $("#payForgot").checked = pay.cfg.payForgot !== false;
@@ -3928,9 +3929,11 @@ async function loadPayroll() {
   renderPayEmps();
   renderPayroll();
   // 已發布的薪資單若加給／扣款／備註跟目前設定不同，自動同步給員工
-  if (!isViewAs()) Object.keys(pay.slips).forEach(id => {
-    const a = pay.cfg.adjust[id] || {}, sl = pay.slips[id];
-    if ((+a.bonus || 0) !== (+sl.bonus || 0) || (+a.deduct || 0) !== (+sl.deduct || 0) || (a.note || "") !== (sl.note || "")) syncSlipAdj(id);
+  const adjDiff = (a, x) => (+a.bonus || 0) !== (+x?.bonus || 0) || (+a.deduct || 0) !== (+x?.deduct || 0) || (a.note || "") !== (x?.note || "");
+  if (!isViewAs()) new Set([...Object.keys(pay.slips), ...Object.keys(pay.cfg.adjust || {}), ...Object.keys(pay.adjDocs)]).forEach(id => {
+    const a = pay.cfg.adjust[id] || {};
+    if (pay.slips[id] && adjDiff(a, pay.slips[id])) syncSlipAdj(id);
+    if (adjDiff(a, pay.adjDocs[id])) syncAdjDoc(id);
   });
 }
 
@@ -4065,10 +4068,23 @@ $("#payList").onchange = e => {
     const id = card.dataset.eid;
     const adjust = { ...pay.cfg.adjust, [id]: { ...(pay.cfg.adjust[id] || {}), [e.target.dataset.adj]: e.target.type === "number" ? (+e.target.value || 0) : e.target.value } };
     savePayCfg({ adjust });
-    syncSlipAdj(id);
+    syncSlipAdj(id); syncAdjDoc(id);
     renderPayroll();
   }
 };
+// 加給／扣款另存一份員工可讀的資料（還沒發布薪資時，員工核對明細就看得到）
+const adjSyncT = {};
+function syncAdjDoc(id) {
+  clearTimeout(adjSyncT[id]);
+  adjSyncT[id] = setTimeout(async () => {
+    const a = pay.cfg.adjust[id] || {}, ref = doc(db, "payslips", `${pay.month}_${id}_adj`);
+    const x = { kind: "adj", empId: id, month: pay.month, bonus: +a.bonus || 0, deduct: +a.deduct || 0, note: a.note || "" };
+    try {
+      if (!x.bonus && !x.deduct) { if (pay.adjDocs[id]) await deleteDoc(ref); delete pay.adjDocs[id]; }
+      else { await setDoc(ref, x); pay.adjDocs[id] = x; }
+    } catch (err) { console.warn("adj sync", err); }
+  }, 800);
+}
 // 已發布的薪資：改加給／扣款／備註時，自動同步到員工看到的薪資單（不重發 LINE 通知）
 const slipSyncT = {};
 function syncSlipAdj(id) {
@@ -4162,7 +4178,8 @@ async function loadMyPay() {
     getDocs(query(collection(db, "attendance"), where("empId", "==", me.id), where("month", "==", month))),
     getDocs(query(collection(db, "schedules"), where("empId", "==", me.id), where("month", "==", month))),
     getDoc(doc(db, "payslips", `${month}_${me.id}`)).catch(() => null),
-    getDoc(doc(db, "payConfirm", `${month}_${me.id}`)).catch(() => null)
+    getDoc(doc(db, "payConfirm", `${month}_${me.id}`)).catch(() => null),
+    getDoc(doc(db, "payslips", `${month}_${me.id}_adj`)).then(d => mp.adj = d.exists() ? d.data() : null).catch(() => mp.adj = null)
   ]);
   if (month !== mp.month) return;
   const recs = att.docs.map(toRec);
@@ -4202,6 +4219,10 @@ function renderMyPay() {
     <button class="btn mp-slipbtn" id="mpSlipBtn">下載薪資條</button>` : `
     <div class="mp-head"><span>${y}年${+m}月 薪資</span><span class="tag muted">未結算</span></div>
     <div class="mp-total none">未結算薪資</div>
+    ${mp.adj && (mp.adj.bonus || mp.adj.deduct) ? `<table class="mp-tbl"><tbody>
+      ${mp.adj.bonus ? `<tr class="adj"><td colspan="3">加給${mp.adj.note ? `（${esc(mp.adj.note)}）` : ""}</td><td>+${money(mp.adj.bonus)}</td></tr>` : ""}
+      ${mp.adj.deduct ? `<tr class="adj"><td colspan="3">扣款${!mp.adj.bonus && mp.adj.note ? `（${esc(mp.adj.note)}）` : ""}</td><td>−${money(mp.adj.deduct)}</td></tr>` : ""}
+    </tbody></table>` : ""}
     <p class="hint" style="margin:6px 0 0">請先核對下方打卡明細並按「確認無誤」，管理者結算發布後會顯示金額。</p>`;
   const cf = mp.conf;
   const n = st => mp.items.filter(i => i.st === st).length;
