@@ -4526,6 +4526,13 @@ $("#paySlipsBtn").onclick = async () => {
   if (!rows.length) return toast("沒有可下載的薪資");
   const unpub = rows.filter(c => !pay.slips?.[c.u.id]).length;
   if (unpub && !(await appConfirm("下載薪資條", `${unpub} 人還沒發布，會用目前畫面上的金額產生。`, { okText: "繼續下載" }))) return;
+  // 要下載，還是直接用 LINE 傳圖給某位管理者
+  const admins = mgmtEmps().filter(u => u.role === "admin" && u.active !== false && u.lineUid);
+  const how = await appDialog({ title: "薪資條", message: `${rows.length} 張薪資條要怎麼給？`,
+    select: [{ value: "zip", label: "下載到這支手機／電腦（ZIP）" }, ...admins.sort((a, b) => (b.name === "郭佩珊") - (a.name === "郭佩珊")).map(u => ({ value: "line:" + u.name, label: `用 LINE 傳圖給 ${u.name}` }))],
+    buttons: [{ text: "取消", value: false }, { text: "確定", value: true, style: "primary" }] });
+  if (!how) return;
+  if (how.startsWith("line:")) return sendSlipsLine(rows, how.slice(5));
   const btn = $("#paySlipsBtn"); btn.disabled = true;
   try {
     await loadJSZip();
@@ -4546,6 +4553,34 @@ $("#paySlipsBtn").onclick = async () => {
   } catch (err) { appAlert("下載失敗", errMsg(err)); }
   finally { btn.disabled = false; btn.textContent = "下載薪資條"; }
 };
+async function sendSlipsLine(rows, toName) {
+  const [y, m] = pay.month.split("-");
+  if (!(await appConfirm("用 LINE 傳薪資條", `把 ${+y}年${+m}月 ${rows.length} 張薪資條圖片，用 LINE 傳給「${toName}」？`, { okText: "傳送" }))) return;
+  const btn = $("#paySlipsBtn"); btn.disabled = true;
+  const call = async body => {
+    const r = await fetch(WORKER_URL.replace(/\/$/, "") + "/admin-slip-img", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: await auth.currentUser.getIdToken(), ...body }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error === "forbidden" ? "只有管理者可以傳送" : r.status === 404 && !d.error ? "Worker 還沒部署新版本" : (d.error || "HTTP " + r.status));
+    return d;
+  };
+  try {
+    const urls = [];
+    for (let i = 0; i < rows.length; i++) {
+      const cnt = rows[i];
+      btn.textContent = `上傳中 ${i + 1}/${rows.length}`;
+      const cv = await drawPayslip({ name: cnt.u.name, empNo: cnt.u.empNo, month: pay.month, groups: cnt.groups, bonus: +cnt.adj.bonus || 0, deduct: +cnt.adj.deduct || 0, note: cnt.adj.note || "",
+        total: cnt.total, stats: { ok: cnt.ok, forgot: cnt.forgot, missing: cnt.missing, leave: cnt.leave }, date: new Date() });
+      const d = await call({ op: "put", month: pay.month, name: cnt.u.name, jpg: cv.toDataURL("image/jpeg", 0.85) });
+      urls.push(d.url);
+    }
+    btn.textContent = "傳送中…";
+    const sum = rows.reduce((a, c) => a + c.total, 0);
+    const d = await call({ op: "send", toName, urls, text: `📄 ${+y}年${+m}月薪資條（${rows.length} 張）\n合計 ${money(sum)}\n由 ${me.name} 傳送` });
+    appAlert("已傳送", `已用 LINE 把 ${d.count} 張薪資條傳給 ${d.to}。`);
+  } catch (err) { appAlert("傳送失敗", err.message || String(err)); }
+  finally { btn.disabled = false; btn.textContent = "下載薪資條"; }
+}
 async function saveMpConf(status, issues) {
   await setDoc(doc(db, "payConfirm", `${mp.month}_${me.id}`), { empId: me.id, name: me.name, month: mp.month, status, issues, note: "", at: serverTimestamp() });
 }

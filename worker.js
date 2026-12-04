@@ -60,6 +60,16 @@ export default {
       try { return json(await runReminders(env, true)); }
       catch (e) { return json({ error: String(e?.message || e) }, 500); }
     }
+    // 薪資條圖片（給 LINE 圖片訊息用；網址帶簽章才看得到）
+    if (req.method === "GET" && new URL(req.url).pathname.startsWith("/slip-img/")) {
+      const u = new URL(req.url);
+      const id = u.pathname.slice(10).replace(/\.jpg$/, "");
+      if (!/^[A-Za-z0-9_-]{8,64}$/.test(id) || u.searchParams.get("s") !== await slipSig(env, id)) return new Response("not found", { status: 404 });
+      const d = await new Firestore(env).getPath(`slipImages/${id}`).catch(() => null);
+      if (!d?.data) return new Response("not found", { status: 404 });
+      const bin = Uint8Array.from(atob(d.data), ch => ch.charCodeAt(0));
+      return new Response(bin, { headers: { "Content-Type": "image/jpeg", "Cache-Control": "private, max-age=86400" } });
+    }
     if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
 
     const path = new URL(req.url).pathname;
@@ -175,6 +185,36 @@ export default {
           }
         }
         return json({ ok: true, sent, failed });
+      } catch (e) { return json({ error: String(e?.message || e) }, 500); }
+    }
+    // 薪資條傳到 LINE：先一張一張上傳（put），最後 send 一次推播
+    if (path === "/admin-slip-img") {
+      try {
+        const body = await req.json().catch(() => ({}));
+        const uid = await verifyFirebaseToken(body.token, env);
+        const fs = new Firestore(env);
+        const admin = uid && await fs.findByLineUid(uid);
+        if (!admin || admin.role !== "admin" || admin.active === false) return json({ error: "forbidden" }, 403);
+        if (body.op === "put") {
+          const data = String(body.jpg || "").replace(/^data:image\/jpeg;base64,/, "");
+          if (!data || data.length > 900000) return json({ error: "圖片太大或是空的" }, 400);
+          const id = [...crypto.getRandomValues(new Uint8Array(12))].map(x => x.toString(16).padStart(2, "0")).join("");
+          await fs.patchPath(`slipImages/${id}`, { data, name: String(body.name || "").slice(0, 40), month: String(body.month || ""), createdAt: new Date(), by: admin.name });
+          const base = new URL(req.url).origin;
+          return json({ ok: true, url: `${base}/slip-img/${id}.jpg?s=${await slipSig(env, id)}` });
+        }
+        if (body.op === "send") {
+          const all = await fs.listEmployees();
+          const to = all.find(e => e.name === body.toName && e.active !== false && String(e.lineUid || "").startsWith("line:"));
+          if (!to) return json({ error: "找不到這個人或還沒綁定 LINE" }, 404);
+          const urls = (Array.isArray(body.urls) ? body.urls : []).filter(x => typeof x === "string" && x.startsWith("https://")).slice(0, 60);
+          const msgs = [{ type: "text", text: String(body.text || `📄 薪資條 ${urls.length} 張`).slice(0, 500) },
+            ...urls.map(x => ({ type: "image", originalContentUrl: x, previewImageUrl: x }))];
+          for (let i = 0; i < msgs.length; i += 5)
+            await lineApi(env, "/v2/bot/message/push", { method: "POST", body: JSON.stringify({ to: to.lineUid.slice(5), messages: msgs.slice(i, i + 5) }) });
+          return json({ ok: true, to: to.name, count: urls.length });
+        }
+        return json({ error: "bad_op" }, 400);
       } catch (e) { return json({ error: String(e?.message || e) }, 500); }
     }
     // 管理者測試：把「月底排班提醒」傳一則給自己看樣式
@@ -1061,6 +1101,11 @@ async function reply(env, ev, messages) {
     console.error("reply", e);
     if (ev.source?.userId) return lineApi(env, "/v2/bot/message/push", { method: "POST", body: JSON.stringify({ to: ev.source.userId, messages: msgs }) }).catch(() => {});
   }
+}
+async function slipSig(env, id) {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(String(env.FIREBASE_PRIVATE_KEY || env.LINE_MESSAGING_TOKEN)), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const b = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode("slip:" + id)));
+  return [...b.slice(0, 12)].map(x => x.toString(16).padStart(2, "0")).join("");
 }
 async function draftSig(env, id) {
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(String(env.FIREBASE_PRIVATE_KEY || env.LINE_MESSAGING_TOKEN)), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
