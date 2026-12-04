@@ -3932,10 +3932,12 @@ async function loadPayroll() {
   renderPayroll();
   // 已發布的薪資單若加給／扣款／備註跟目前設定不同，自動同步給員工
   const adjDiff = (a, x) => (+a.bonus || 0) !== (+x?.bonus || 0) || (+a.deduct || 0) !== (+x?.deduct || 0) || (a.note || "") !== (x?.note || "");
-  if (!isViewAs()) new Set([...Object.keys(pay.slips), ...Object.keys(pay.cfg.adjust || {}), ...Object.keys(pay.adjDocs)]).forEach(id => {
+  const chgKey = x => JSON.stringify(Object.entries(x?.changes || {}).map(([k, v]) => [k, v.st]).sort());
+  const ovIds = Object.keys(pay.cfg.overrides || {}).map(k => k.split("_")[0]);
+  if (!isViewAs()) new Set([...Object.keys(pay.slips), ...Object.keys(pay.cfg.adjust || {}), ...Object.keys(pay.adjDocs), ...ovIds]).forEach(id => {
     const a = pay.cfg.adjust[id] || {};
     if (pay.slips[id] && adjDiff(a, pay.slips[id])) syncSlipAdj(id);
-    if (adjDiff(a, pay.adjDocs[id])) syncAdjDoc(id);
+    if (adjDiff(a, pay.adjDocs[id]) || chgKey(adjDocOf(id)) !== chgKey(pay.adjDocs[id])) syncAdjDoc(id);
   });
 }
 
@@ -3985,6 +3987,14 @@ function renderPayroll() {
     <div><span>忘記打卡</span><b class="${rows.some(c => c.forgot) ? "orange" : ""}">${rows.reduce((a, c) => a + c.forgot, 0)}</b></div>
     <div><span>未打卡</span><b class="${rows.some(c => c.missing) ? "red" : ""}">${rows.reduce((a, c) => a + c.missing, 0)}</b></div>`;
 
+  // 重畫前記住捲動位置（改完狀態不要跳回最上面）
+  const keepScroll = {};
+  $$("#payList .inst-list").forEach(el => keepScroll[el.closest(".pay-card")?.dataset.eid] = el.scrollTop);
+  const winY = window.scrollY;
+  requestAnimationFrame(() => {
+    $$("#payList .inst-list").forEach(el => { const v = keepScroll[el.closest(".pay-card")?.dataset.eid]; if (v) el.scrollTop = v; });
+    if (Math.abs(window.scrollY - winY) > 2) window.scrollTo(0, winY);
+  });
   $("#payList").innerHTML = rows.map(c => {
     const open = pay.open.has(c.u.id);
     const tags = [c.forgot ? `<span class="tag warn">忘記打卡 ${c.forgot}</span>` : "", c.missing ? `<span class="tag bad">未打卡 ${c.missing}</span>` : "",
@@ -4013,6 +4023,7 @@ function renderPayroll() {
           <span class="inst-date">${dayLabel(it.date)}</span>
           <span class="dot" style="background:${esc(it.s?.color || "#9aa0a6")}"></span><span class="inst-name">${esc(it.name)}</span>
           <span class="inst-punch">${it.hasIn ? "上✓" : "上✗"} ${it.hasOut ? "下✓" : "下✗"}</span>
+          ${it.st !== it.auto ? `<span class="inst-edited">✏️ 管理員改過（原本：${ST[it.auto] || it.auto}${pay.cfg.ovMeta?.[it.key]?.by ? `・${esc(pay.cfg.ovMeta[it.key].by)}` : ""}）</span>` : ""}
           ${(() => { const is = pay.conf[c.u.id]?.issues?.[`${it.date}_${it.sid || it.name}`]; return is ? `<span class="inst-issue" title="${esc(is.note)}">❗ ${esc(is.note)}</span>` : ""; })()}
           <select data-ov="${esc(it.key)}" class="st-${it.st}">${Object.entries(ST).map(([k, v]) => `<option value="${k}" ${it.st === k ? "selected" : ""}>${v}${it.auto === k ? "（系統）" : ""}</option>`).join("")}</select>
         </div>`).join("") || `<p class="empty">沒有符合的紀錄</p>`}</div>
@@ -4062,10 +4073,16 @@ $("#payList").onchange = e => {
   const card = e.target.closest(".pay-card");
   if (e.target.dataset.ov) {
     const it = pay.items.find(x => x.key === e.target.dataset.ov);
-    const ov = { ...pay.cfg.overrides };
-    if (e.target.value === it.auto) delete ov[it.key]; else ov[it.key] = e.target.value;
+    const ov = { ...pay.cfg.overrides }, meta = { ...(pay.cfg.ovMeta || {}) };
+    const back = e.target.value === it.auto;
+    if (back) { delete ov[it.key]; delete meta[it.key]; }
+    else { ov[it.key] = e.target.value; meta[it.key] = { by: me.name, at: new Date().toISOString(), from: it.auto }; }
     it.st = e.target.value;
-    savePayCfg({ overrides: ov });
+    savePayCfg({ overrides: ov, ovMeta: meta });
+    if (back) setDoc(doc(db, "payroll", pay.month), { overrides: { [it.key]: deleteField() }, ovMeta: { [it.key]: deleteField() } }, { merge: true }).catch(() => {});
+    const id = card.dataset.eid;
+    syncAdjDoc(id);
+    askRecheck(id);
     renderPayroll();
   } else if (e.target.dataset.adj) {
     const id = card.dataset.eid;
@@ -4077,13 +4094,35 @@ $("#payList").onchange = e => {
 };
 // 加給／扣款另存一份員工可讀的資料（還沒發布薪資時，員工核對明細就看得到）
 const adjSyncT = {};
+// 管理員改過的堂（員工端的 key：日期_班別）
+function adjDocOf(id) {
+  const a = pay.cfg.adjust[id] || {}, changes = {};
+  Object.entries(pay.cfg.overrides || {}).forEach(([k, st]) => {
+    if (!k.startsWith(id + "_") || typeof st !== "string") return;
+    const it = pay.items.find(x => x.key === k);
+    const m = pay.cfg.ovMeta?.[k] || {};
+    changes[k.slice(id.length + 1).replace(/_x:/, "_")] = { st, from: it?.auto || m.from || "", by: m.by || "", at: m.at || "" };
+  });
+  return { kind: "adj", empId: id, month: pay.month, bonus: +a.bonus || 0, deduct: +a.deduct || 0, note: a.note || "", changes };
+}
+// 員工已確認／回報過 → 管理員改了狀態，要員工再確認一次
+const recheckT = {};
+function askRecheck(id) {
+  const cf = pay.conf?.[id];
+  if (!cf || (cf.status !== "ok" && cf.status !== "issue")) return;
+  clearTimeout(recheckT[id]);
+  recheckT[id] = setTimeout(async () => {
+    const x = { ...cf, status: "recheck", recheckAt: new Date().toISOString(), recheckBy: me.name };
+    try { await setDoc(doc(db, "payConfirm", `${pay.month}_${id}`), x); pay.conf[id] = x; renderPayroll(); }
+    catch (err) { toast("通知員工再確認失敗：" + errMsg(err)); }
+  }, 900);
+}
 function syncAdjDoc(id) {
   clearTimeout(adjSyncT[id]);
   adjSyncT[id] = setTimeout(async () => {
-    const a = pay.cfg.adjust[id] || {}, ref = doc(db, "payslips", `${pay.month}_${id}_adj`);
-    const x = { kind: "adj", empId: id, month: pay.month, bonus: +a.bonus || 0, deduct: +a.deduct || 0, note: a.note || "" };
+    const ref = doc(db, "payslips", `${pay.month}_${id}_adj`), x = adjDocOf(id);
     try {
-      if (!x.bonus && !x.deduct) { if (pay.adjDocs[id]) await deleteDoc(ref); delete pay.adjDocs[id]; }
+      if (!x.bonus && !x.deduct && !Object.keys(x.changes).length) { if (pay.adjDocs[id]) await deleteDoc(ref); delete pay.adjDocs[id]; }
       else { await setDoc(ref, x); pay.adjDocs[id] = x; }
     } catch (err) { console.warn("adj sync", err); }
   }, 800);
@@ -4109,7 +4148,7 @@ function syncSlipAdj(id) {
 const fmtTs = t => { const d = t?.toDate ? t.toDate() : t ? new Date(t) : null; return d ? `${d.getMonth() + 1}/${d.getDate()} ${hm(d)}` : ""; };
 function payStateTags(c) {
   const cf = pay.conf?.[c.u.id], sl = pay.slips?.[c.u.id];
-  const conf = cf?.status === "ok" ? `<span class="tag ok">員工已確認</span>` : cf?.status === "issue" ? `<span class="tag bad">員工回報 ${Object.keys(cf.issues || {}).length || 1} 堂有問題</span>` : `<span class="tag muted">員工未確認</span>`;
+  const conf = cf?.status === "recheck" ? `<span class="tag warn">已修改，等員工再確認</span>` : cf?.status === "ok" ? `<span class="tag ok">員工已確認</span>` : cf?.status === "issue" ? `<span class="tag bad">員工回報 ${Object.keys(cf.issues || {}).length || 1} 堂有問題</span>` : `<span class="tag muted">員工未確認</span>`;
   const pub = !sl ? "" : Math.round(sl.total) === Math.round(c.total) ? `<span class="tag ok">已發布</span>` : `<span class="tag warn">已改動，需重新發布</span>`;
   return conf + pub;
 }
@@ -4261,7 +4300,8 @@ async function loadMyPay() {
   mp.items = items.map(it => {
     const ins = it.recs.filter(r => r.type === "in").sort((a, b) => a.t - b.t), outs = it.recs.filter(r => r.type === "out").sort((a, b) => b.t - a.t);
     const auto = it.leave || it.s?.cat === "leave" ? "leave" : ins.length && outs.length ? "ok" : ins.length || outs.length ? "forgot" : it.date < today ? "missing" : "future";
-    return { ...it, name: it.s?.name || it.sname || "未指定班別", inT: ins[0] ? hm(ins[0].t) : "", outT: outs[0] ? hm(outs[0].t) : "", st: slipSt[it.key] || auto };
+    const chg = mp.adj?.changes?.[it.key];
+    return { ...it, name: it.s?.name || it.sname || "未指定班別", inT: ins[0] ? hm(ins[0].t) : "", outT: outs[0] ? hm(outs[0].t) : "", st: slipSt[it.key] || chg?.st || auto, chg };
   }).sort((a, b) => a.date.localeCompare(b.date) || (a.s?.start || "").localeCompare(b.s?.start || ""));
   renderMyPay();
 }
@@ -4290,7 +4330,8 @@ function renderMyPay() {
   $("#mpConfirm").innerHTML = `
     <div class="mp-stats"><span><b>${mp.items.filter(i => i.st !== "future").length}</b>堂</span><span><b>${n("ok")}</b>正常</span>
       <span class="${n("forgot") ? "o" : ""}"><b>${n("forgot")}</b>忘記打卡</span><span class="${n("missing") ? "r" : ""}"><b>${n("missing")}</b>未打卡</span><span><b>${n("leave")}</b>請假</span></div>
-    ${cf?.status === "ok" ? `<div class="mp-cf ok">✅ 你已在 ${fmtTs(cf.at)} 確認打卡明細無誤</div>`
+    ${cf?.status === "recheck" ? `<div class="mp-cf warn">✏️ 管理員${cf.recheckBy ? `（${esc(cf.recheckBy)}）` : ""}修改了 <b>${mp.items.filter(i => i.chg).length || ""}</b> 堂的狀態，請看下方標示「管理員已修改」的那幾堂，確認是否正確</div><button class="btn primary mp-okbtn" data-mp="ok">修改正確，確認無誤</button>`
+      : cf?.status === "ok" ? `<div class="mp-cf ok">✅ 你已在 ${fmtTs(cf.at)} 確認打卡明細無誤</div>`
       : cf?.status === "issue" ? `<div class="mp-cf bad">❗ 已回報 ${Object.keys(cf.issues || {}).length || 1} 堂有問題，等管理者確認${cf.note ? `<br>${esc(cf.note)}` : ""}</div><button class="btn mp-okbtn" data-mp="ok">問題已解決，確認無誤</button>`
       : `<button class="btn primary mp-okbtn" data-mp="ok">確認無誤</button>`}
     <p class="hint mp-tip">有問題？直接點下方<b>有問題的那一堂</b>回報</p>`;
@@ -4314,12 +4355,14 @@ function renderMyPay() {
   $("#mpList").innerHTML = adjHtml + mp.items.map(it => {
     const [cls, txt] = MP_ST[it.st] || ["", it.st];
     const is = iss[it.key];
-    return `<div class="mp-row ${it.st === "future" ? "fut" : ""} ${is ? "issue" : ""}" data-key="${esc(it.key)}">
+    const chgNew = it.chg && cf?.status === "recheck";
+    const chgLine = it.chg ? `<div class="mp-chg">✏️ 管理員已修改：${MP_ST[it.chg.from]?.[1] || "—"} → <b>${MP_ST[it.chg.st]?.[1] || it.chg.st}</b>${it.chg.by ? `（${esc(it.chg.by)}）` : ""}${chgNew ? "・請確認" : ""}</div>` : "";
+    return `<div class="mp-row ${it.st === "future" ? "fut" : ""} ${is ? "issue" : ""} ${chgNew ? "chg" : ""}" data-key="${esc(it.key)}">
       <span class="mp-date">${dayLabel(it.date)}</span>
       <span class="mp-name"><i class="dot" style="background:${esc(it.s?.color || "#9aa0a6")}"></i>${esc(it.name)}</span>
       <span class="mp-t">${it.st === "leave" ? "—" : `${it.inT || "--:--"} → ${it.outT || "--:--"}`}</span>
       <span class="tag ${is ? "bad" : cls}">${is ? "已回報" : txt}</span>
-      ${is ? `<div class="mp-issue">❗ ${esc(is.note)}</div>` : ""}</div>`;
+      ${is ? `<div class="mp-issue">❗ ${esc(is.note)}</div>` : ""}${chgLine}</div>`;
   }).join("") || (adjHtml ? "" : `<p class="empty" style="padding:16px">這個月沒有排班或打卡紀錄</p>`);
 }
 $("#mpMonth").onchange = () => loadMyPay();
