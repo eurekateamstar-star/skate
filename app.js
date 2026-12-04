@@ -67,8 +67,10 @@ function toast(msg) {
   clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2500);
 }
 // App 風格對話框（取代瀏覽器內建 confirm / alert）
+let dlgHideT = null;
 function appDialog({ title = "", message = "", buttons = [{ text: "好", value: true, style: "primary" }], input = null, select = null }) {
   return new Promise(resolve => {
+    clearTimeout(dlgHideT);   // 上一個對話框剛關閉時馬上開下一個：不要被上一個的關閉動畫藏掉
     const mask = $("#dlg");
     const inp = $("#dlgInput");
     const sel = $("#dlgSelect");
@@ -87,7 +89,7 @@ function appDialog({ title = "", message = "", buttons = [{ text: "好", value: 
       const btn = e.target.closest("button[data-i]");
       if (!btn) return;
       mask.classList.remove("open");
-      setTimeout(() => mask.classList.add("hidden"), 180);
+      dlgHideT = setTimeout(() => mask.classList.add("hidden"), 180);
       const v = buttons[+btn.dataset.i].value;
       resolve(v === true && select ? sel.value : input && v === true ? inp.value : v);
     };
@@ -4525,10 +4527,9 @@ $("#paySlipsBtn").onclick = async () => {
   const rows = selectedEmps().map(calcEmp).filter(c => c.paidN || c.total);
   if (!rows.length) return toast("沒有可下載的薪資");
   const unpub = rows.filter(c => !pay.slips?.[c.u.id]).length;
-  if (unpub && !(await appConfirm("下載薪資條", `${unpub} 人還沒發布，會用目前畫面上的金額產生。`, { okText: "繼續下載" }))) return;
   // 要下載，還是直接用 LINE 傳圖給某位管理者
   const admins = mgmtEmps().filter(u => u.role === "admin" && u.active !== false && u.lineUid);
-  const how = await appDialog({ title: "薪資條", message: `${rows.length} 張薪資條要怎麼給？`,
+  const how = await appDialog({ title: "薪資條", message: `${rows.length} 張薪資條要怎麼給？` + (unpub ? `\n（${unpub} 人還沒發布，會用目前畫面上的金額產生）` : ""),
     select: [{ value: "zip", label: "下載到這支手機／電腦（ZIP）" }, ...admins.sort((a, b) => (b.name === "郭佩珊") - (a.name === "郭佩珊")).map(u => ({ value: "line:" + u.name, label: `用 LINE 傳圖給 ${u.name}` }))],
     buttons: [{ text: "取消", value: false }, { text: "確定", value: true, style: "primary" }] });
   if (!how) return;
