@@ -3981,6 +3981,8 @@ const money = n => "$" + Math.round(n).toLocaleString("en-US");
 function renderPayroll() {
   const stF = $("#payStatus").value;
   const rows = selectedEmps().map(calcEmp).filter(c => !stF || c.list.some(it => it.st === stF || (stF === "leave" && it.st === "absent")));
+  // $0 的人排到最後（其他人維持原本順序）
+  rows.sort((a, b) => (a.total > 0 ? 0 : 1) - (b.total > 0 ? 0 : 1));
   const sum = rows.reduce((a, c) => a + c.total, 0);
   const [y, m] = pay.month.split("-");
   $("#payTotal").innerHTML = `<div><span>${y}年${+m}月 應發總額</span><b>${money(sum)}</b></div>
