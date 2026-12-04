@@ -4204,7 +4204,8 @@ $("#payPublish").onclick = async () => {
 };
 // LINE 通知員工核對薪資（只發有金額、還沒確認的人）
 const remindItem = c => ({ empId: c.u.id, n: c.list.filter(it => it.st !== "future").length, ok: c.ok, forgot: c.forgot, missing: c.missing, leave: c.leave,
-  bonus: +c.adj.bonus || 0, deduct: +c.adj.deduct || 0, note: c.adj.note || "", total: c.total });
+  bonus: +c.adj.bonus || 0, deduct: +c.adj.deduct || 0, note: c.adj.note || "", total: c.total,
+  recheck: pay.conf?.[c.u.id]?.status === "recheck" ? c.list.filter(it => it.st !== it.auto).map(it => ({ d: dayLabel(it.date), name: it.name, from: ST[it.auto] || it.auto, to: ST[it.st] || it.st })).slice(0, 8) : [] });
 async function sendPayRemind(rows, extra = {}) {
   const r = await fetch(WORKER_URL.replace(/\/$/, "") + "/admin-pay-remind", { method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token: await auth.currentUser.getIdToken(), month: pay.month, items: rows.map(remindItem), ...extra }) });
@@ -4305,6 +4306,17 @@ async function loadMyPay() {
   }).sort((a, b) => a.date.localeCompare(b.date) || (a.s?.start || "").localeCompare(b.s?.start || ""));
   renderMyPay();
 }
+function mpConfHtml(cf) {
+  if (cf?.status === "recheck") {
+    const ch = mp.items.filter(i => i.chg), who = [...new Set(ch.map(i => i.chg.by).filter(Boolean))].join("、");
+    return `<div class="mp-cf warn">✏️ 管理員${who ? `（${esc(who)}）` : ""}修改了 <b>${ch.length}</b> 堂的狀態：
+      ${ch.map(i => `<div>・${dayLabel(i.date)} ${esc(i.name)}：${MP_ST[i.chg.from]?.[1] || "—"} → <b>${MP_ST[i.chg.st]?.[1] || i.chg.st}</b></div>`).join("")}
+      請確認是否正確</div><button class="btn primary mp-okbtn" data-mp="ok">修改正確，確認無誤</button>`;
+  }
+  if (cf?.status === "ok") return `<div class="mp-cf ok">✅ 你已在 ${fmtTs(cf.at)} 確認打卡明細無誤</div>`;
+  if (cf?.status === "issue") return `<div class="mp-cf bad">❗ 已回報 ${Object.keys(cf.issues || {}).length || 1} 堂有問題，等管理者確認${cf.note ? `<br>${esc(cf.note)}` : ""}</div><button class="btn mp-okbtn" data-mp="ok">問題已解決，確認無誤</button>`;
+  return `<button class="btn primary mp-okbtn" data-mp="ok">確認無誤</button>`;
+}
 function renderMyPay() {
   const [y, m] = mp.month.split("-");
   const sl = mp.slip;
@@ -4330,10 +4342,7 @@ function renderMyPay() {
   $("#mpConfirm").innerHTML = `
     <div class="mp-stats"><span><b>${mp.items.filter(i => i.st !== "future").length}</b>堂</span><span><b>${n("ok")}</b>正常</span>
       <span class="${n("forgot") ? "o" : ""}"><b>${n("forgot")}</b>忘記打卡</span><span class="${n("missing") ? "r" : ""}"><b>${n("missing")}</b>未打卡</span><span><b>${n("leave")}</b>請假</span></div>
-    ${cf?.status === "recheck" ? `<div class="mp-cf warn">✏️ 管理員${cf.recheckBy ? `（${esc(cf.recheckBy)}）` : ""}修改了 <b>${mp.items.filter(i => i.chg).length || ""}</b> 堂的狀態，請看下方標示「管理員已修改」的那幾堂，確認是否正確</div><button class="btn primary mp-okbtn" data-mp="ok">修改正確，確認無誤</button>`
-      : cf?.status === "ok" ? `<div class="mp-cf ok">✅ 你已在 ${fmtTs(cf.at)} 確認打卡明細無誤</div>`
-      : cf?.status === "issue" ? `<div class="mp-cf bad">❗ 已回報 ${Object.keys(cf.issues || {}).length || 1} 堂有問題，等管理者確認${cf.note ? `<br>${esc(cf.note)}` : ""}</div><button class="btn mp-okbtn" data-mp="ok">問題已解決，確認無誤</button>`
-      : `<button class="btn primary mp-okbtn" data-mp="ok">確認無誤</button>`}
+    ${mpConfHtml(cf)}
     <p class="hint mp-tip">有問題？直接點下方<b>有問題的那一堂</b>回報</p>`;
   const iss = mp.conf?.issues || {};
   // 加給／扣款：放進明細讓員工一起確認
@@ -4361,8 +4370,8 @@ function renderMyPay() {
       <span class="mp-date">${dayLabel(it.date)}</span>
       <span class="mp-name"><i class="dot" style="background:${esc(it.s?.color || "#9aa0a6")}"></i>${esc(it.name)}</span>
       <span class="mp-t">${it.st === "leave" ? "—" : `${it.inT || "--:--"} → ${it.outT || "--:--"}`}</span>
-      <span class="tag ${is ? "bad" : cls}">${is ? "已回報" : txt}</span>
-      ${is ? `<div class="mp-issue">❗ ${esc(is.note)}</div>` : ""}${chgLine}</div>`;
+      <span class="tag ${is && !it.chg ? "bad" : cls}">${is && !it.chg ? "已回報" : txt}</span>
+      ${is ? `<div class="mp-issue">❗ ${it.chg ? "你回報：" : ""}${esc(is.note)}</div>` : ""}${chgLine}</div>`;
   }).join("") || (adjHtml ? "" : `<p class="empty" style="padding:16px">這個月沒有排班或打卡紀錄</p>`);
 }
 $("#mpMonth").onchange = () => loadMyPay();

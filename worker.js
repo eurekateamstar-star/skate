@@ -977,6 +977,28 @@ async function autoPayRemind(env) {
 // 薪資核對卡片：紅色標題 + 黑色數字列 + 加給/扣款 + 按鈕
 function payRemindCard(month, it, LIFF) {
   const [y, m] = month.split("-").map(Number);
+  const rc = (Array.isArray(it.recheck) ? it.recheck : []).slice(0, 8);
+  if (rc.length) {
+    const nm2 = m === 12 ? 1 : m + 1;
+    return {
+      type: "flex", altText: `✏️ ${m}月薪資：管理員修改了 ${rc.length} 堂，請再確認一次`,
+      contents: {
+        type: "bubble", size: "kilo",
+        header: { type: "box", layout: "vertical", backgroundColor: "#d70015", paddingAll: "16px", contents: [
+          { type: "text", text: `✏️ ${m}月薪資：請再確認一次`, weight: "bold", size: "lg", color: "#ffffff", wrap: true },
+          { type: "text", text: `請在 ${nm2}/5 前確認・確認後發放薪資`, size: "xs", color: "#ffffffdd", margin: "sm" }] },
+        body: { type: "box", layout: "vertical", paddingAll: "16px", contents: [
+          { type: "text", text: `${it.name}，管理員修改了你 ${rc.length} 堂的打卡狀態：`, weight: "bold", size: "sm", wrap: true },
+          { type: "box", layout: "vertical", backgroundColor: "#fff4e5", cornerRadius: "10px", paddingAll: "10px", margin: "md", spacing: "sm", contents:
+            rc.map(r => ({ type: "box", layout: "vertical", contents: [
+              { type: "text", text: `${String(r.d || "")} ${String(r.name || "").slice(0, 24)}`, size: "xs", color: "#1d1d1f", wrap: true },
+              { type: "text", text: `${String(r.from || "")} → ${String(r.to || "")}`, size: "sm", weight: "bold", color: "#9a5a00" }] })) },
+          { type: "text", text: "請點下方按鈕看修改的那幾堂，沒問題按「修改正確，確認無誤」；不對的話直接點那一堂回報。", size: "xs", color: "#86868b", wrap: true, margin: "lg" }] },
+        footer: { type: "box", layout: "vertical", paddingAll: "12px", contents: [
+          { type: "button", style: "primary", color: "#d70015", height: "sm", action: { type: "uri", label: "查看並確認", uri: `${LIFF}?view=mypay&month=${month}` } }] }
+      }
+    };
+  }
   const nm = m === 12 ? 1 : m + 1;
   const money = n => "$" + Math.round(+n || 0).toLocaleString("en-US");
   const kpi = (v, label, color = "#ffffff") => ({ type: "box", layout: "vertical", flex: 1, contents: [
