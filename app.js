@@ -901,7 +901,7 @@ function renderPunchCards() {
       if (req) return `<button class="btn big done" disabled><span>${label}</span><small>${req.early ? "提早打卡" : "補打卡"} ${req.time}・審核中</small></button>`;
       if (late[type]) return `<button class="btn big apply" data-makeup="${type}" data-sid="${id}"><span>補打卡</span><small>已超過${label}時間</small></button>`;
       const openAt = notOpenYet(s, type);
-      // 還沒到開放時間（上班前／下班前 30 分鐘）：可以打，但要送出「提早打卡申請」給管理者核准
+      // 還沒到開放時間（上班前 40 分鐘／下班前 30 分鐘）：可以打，但要送出「提早打卡申請」給管理者核准
       if (openAt) return `<button class="btn big apply" data-early="${type}" data-sid="${id}"><span>${label}</span></button>`;
       if (chk.cls === "wait") return `<button class="btn big ${type}" disabled><span>${label}</span><small>定位中…</small></button>`;
       if (!chk.ok) return `<button class="btn big apply" data-punch="${type}" data-sid="${id}">
@@ -1056,8 +1056,8 @@ $("#otherModal").onclick = async e => {
 // ---- 時間提示與補打卡判斷 ----
 const nowMin = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
 const toMin = t => t ? +t.slice(0, 2) * 60 + +t.slice(3, 5) : null;
-const MAKEUP_OUT_GRACE = 60;   // 下班後 60 分鐘內仍可直接打下班卡
-const EARLY_IN = 30;           // 上班前 30 分鐘才開放上班卡
+const MAKEUP_OUT_GRACE = 40;   // 下班後 40 分鐘內仍可直接打下班卡（超過要補打卡申請）
+const EARLY_IN = 40;           // 上班前 40 分鐘內可直接打上班卡（更早要提早打卡申請）
 const EARLY_OUT = 30;          // 下班前 30 分鐘才開放下班卡
 // 還沒到開放時間 → 回傳開放時間 "HH:MM"，已開放回傳 null
 function notOpenYet(s, type = "in") {
@@ -1067,7 +1067,7 @@ function notOpenYet(s, type = "in") {
   o = Math.max(0, o);
   return `${pad(Math.floor(o / 60))}:${pad(o % 60)}`;
 }
-// 上班：班別結束後還沒打 → 補打卡；下班：下班時間 + 60 分鐘後還沒打 → 補打卡
+// 上班：班別結束後還沒打 → 補打卡；下班：下班時間 + 40 分鐘後還沒打 → 補打卡
 function isMakeup(s, type) {
   const end = toMin(s?.end);
   if (end == null) return false;
@@ -1101,7 +1101,7 @@ function openMakeup(sid, type, date = ymd(new Date()), early = false) {
   $("#mkTitle").textContent = `${d.getMonth() + 1}/${d.getDate()}（${WEEK[d.getDay()]}）${s?.name || ""}`;
   $("#makeupModal h3").textContent = early ? "提早打卡申請" : "補打卡";
   $("#mkType").closest(".field").classList.toggle("hidden", early);
-  $("#makeupModal .hint").textContent = early ? "提早超過 30 分鐘打卡需要申請，管理者核准後會用你填的時間記錄打卡。" : "送出後由管理者審核，核准後會自動補上打卡紀錄。";
+  $("#makeupModal .hint").textContent = early ? `提早超過 ${type === "out" ? EARLY_OUT : EARLY_IN} 分鐘打卡需要申請，管理者核准後會用你填的時間記錄打卡。` : "送出後由管理者審核，核准後會自動補上打卡紀錄。";
   $$("#mkType button").forEach(b => b.classList.toggle("on", b.dataset.v === type));
   $("#mkTime").value = early ? hm(new Date()) : (type === "in" ? s?.start : s?.end) || "";
   $("#mkReason").value = "";
